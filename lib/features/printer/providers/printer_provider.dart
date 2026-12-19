@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 
@@ -29,25 +30,39 @@ class PrinterProvider extends ChangeNotifier {
   Future<bool> _ensurePermissions() async {
     if (!Platform.isAndroid) return true;
 
-    // Android 12+ uses bluetoothScan/connect; older uses bluetooth + location in some stacks,
-    // but print_bluetooth_thermal relies on bluetooth permissions. We request the modern ones.
+    // Android 12+ requires BLUETOOTH_CONNECT to access paired devices / connect.
+    // BLUETOOTH_SCAN is only needed for discovery; this app uses already-paired devices.
     final statuses = await [
-      Permission.bluetoothScan,
       Permission.bluetoothConnect,
+      Permission.bluetoothScan,
     ].request();
 
-    final scanOk = statuses[Permission.bluetoothScan]?.isGranted ?? false;
-    final connectOk = statuses[Permission.bluetoothConnect]?.isGranted ?? false;
+    final connectStatus = statuses[Permission.bluetoothConnect];
+    final scanStatus = statuses[Permission.bluetoothScan];
+    final connectOk = connectStatus?.isGranted ?? false;
+    final scanOk = scanStatus?.isGranted ?? false;
 
-    // On older Android these may be permanently denied / not applicable; fall back to legacy.
-    if (scanOk && connectOk) return true;
+    // For paired-device listing/connecting, CONNECT is what matters.
+    if (connectOk) return true;
 
+    // On Android < 12 these permissions may be "denied"/notApplicable; fall back to legacy.
     final legacy = await Permission.bluetooth.request();
     if (legacy.isGranted) return true;
 
-    // As a last check, ask the plugin.
+    // Some devices report limited/restricted states differently; trust the plugin check too.
     final pluginGranted = await PrintBluetoothThermal.isPermissionBluetoothGranted;
-    return pluginGranted;
+    if (pluginGranted) return true;
+
+    // If scan was the only one explicitly denied while connect wasn't applicable,
+    // don't block the user; let the plugin attempt the operation.
+    final connectNotApplicable =
+        connectStatus == null || connectStatus.isDenied || connectStatus.isRestricted || connectStatus.isLimited;
+    final scanDenied = scanStatus?.isPermanentlyDenied ?? false;
+    if (connectNotApplicable && !scanDenied && !scanOk) {
+      return true;
+    }
+
+    return false;
   }
 
   Future<void> loadPairedDevices() async {
@@ -57,7 +72,7 @@ class PrinterProvider extends ChangeNotifier {
     try {
       final granted = await _ensurePermissions();
       if (!granted) {
-        statusMessage = 'Izin Bluetooth ditolak. Aktifkan izin Bluetooth di pengaturan.';
+        statusMessage = 'Izin Bluetooth ditolak. Aktifkan izin "Perangkat terdekat" / Bluetooth untuk aplikasi ini.';
         devices = [];
         return;
       }
@@ -73,6 +88,14 @@ class PrinterProvider extends ChangeNotifier {
       } else {
         statusMessage = 'Pilih printer untuk dihubungkan.';
       }
+    } on PlatformException catch (e) {
+      final msg = (e.message ?? '').toLowerCase();
+      final code = e.code.toLowerCase();
+      final permissionIssue = code.contains('permission') || msg.contains('permission');
+      statusMessage = permissionIssue
+          ? 'Akses Bluetooth ditolak sistem. Buka Pengaturan Aplikasi > Izin > izinkan "Perangkat terdekat" (Bluetooth), lalu coba lagi.'
+          : 'Gagal memuat printer: ${e.message ?? e.code}';
+      devices = [];
     } catch (e) {
       statusMessage = 'Gagal memuat printer: $e';
       devices = [];
@@ -89,7 +112,7 @@ class PrinterProvider extends ChangeNotifier {
     try {
       final granted = await _ensurePermissions();
       if (!granted) {
-        statusMessage = 'Izin Bluetooth ditolak.';
+        statusMessage = 'Izin Bluetooth ditolak. Izinkan "Perangkat terdekat" / Bluetooth di pengaturan aplikasi.';
         connectionState = PrinterConnectionState.disconnected;
         notifyListeners();
         return false;
@@ -110,10 +133,19 @@ class PrinterProvider extends ChangeNotifier {
         await settings.setPrinter(mac: device.macAdress, name: device.name);
       } else {
         connectionState = PrinterConnectionState.disconnected;
-        statusMessage = 'Gagal terhubung ke ${device.name}. Pastikan printer menyala dan dekat.';
+        statusMessage = 'Gagal terhubung ke ${device.name}. Pastikan printer menyala, sudah dipair, dan dekat.';
       }
       notifyListeners();
       return ok;
+    } on PlatformException catch (e) {
+      connectionState = PrinterConnectionState.disconnected;
+      final msg = (e.message ?? '').toLowerCase();
+      final permissionIssue = e.code.toLowerCase().contains('permission') || msg.contains('permission');
+      statusMessage = permissionIssue
+          ? 'Akses Bluetooth ditolak sistem. Izinkan izin Bluetooth/Perangkat terdekat di pengaturan aplikasi.'
+          : 'Gagal terhubung: ${e.message ?? e.code}';
+      notifyListeners();
+      return false;
     } catch (e) {
       connectionState = PrinterConnectionState.disconnected;
       statusMessage = 'Gagal terhubung: $e';
