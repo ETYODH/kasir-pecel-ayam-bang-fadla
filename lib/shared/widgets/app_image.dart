@@ -1,6 +1,6 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
+import 'file_image_stub.dart' if (dart.library.io) 'file_image_io.dart';
 
 class AppImage extends StatelessWidget {
   final String? path;
@@ -34,13 +34,7 @@ class AppImage extends StatelessWidget {
         errorBuilder: (_, __, ___) => _placeholder(),
       );
     } else {
-      final file = File(p);
-      if (file.existsSync()) {
-        child = Image.file(file, width: width, height: height, fit: fit,
-            errorBuilder: (_, __, ___) => _placeholder());
-      } else {
-        child = _placeholder();
-      }
+      child = fileImage(p, width: width, height: height, fit: fit, error: _placeholder());
     }
     return ClipRRect(borderRadius: radius, child: child);
   }
