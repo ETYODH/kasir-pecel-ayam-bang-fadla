@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -27,8 +25,16 @@ class PrinterProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool get _supportsBluetoothPrinter {
+    if (kIsWeb) return false;
+    return defaultTargetPlatform == TargetPlatform.android;
+  }
+
+  String get _unsupportedMessage =>
+      'Fitur printer Bluetooth hanya tersedia di aplikasi Android (APK), bukan di browser/web.';
+
   Future<bool> _ensurePermissions() async {
-    if (!Platform.isAndroid) return true;
+    if (!_supportsBluetoothPrinter) return false;
 
     // Android 12+ requires BLUETOOTH_CONNECT to access paired devices / connect.
     // BLUETOOTH_SCAN is only needed for discovery; this app uses already-paired devices.
@@ -69,6 +75,13 @@ class PrinterProvider extends ChangeNotifier {
     isBusy = true;
     statusMessage = 'Mencari printer...';
     notifyListeners();
+    if (!_supportsBluetoothPrinter) {
+      isBusy = false;
+      devices = [];
+      statusMessage = _unsupportedMessage;
+      notifyListeners();
+      return;
+    }
     try {
       final granted = await _ensurePermissions();
       if (!granted) {
@@ -109,6 +122,12 @@ class PrinterProvider extends ChangeNotifier {
     connectionState = PrinterConnectionState.connecting;
     statusMessage = 'Menghubungkan ke ${device.name}...';
     notifyListeners();
+    if (!_supportsBluetoothPrinter) {
+      connectionState = PrinterConnectionState.disconnected;
+      statusMessage = _unsupportedMessage;
+      notifyListeners();
+      return false;
+    }
     try {
       final granted = await _ensurePermissions();
       if (!granted) {
@@ -155,13 +174,15 @@ class PrinterProvider extends ChangeNotifier {
   }
 
   Future<void> disconnect(SettingsProvider settings, {bool clearSaved = false}) async {
-    try {
-      await PrintBluetoothThermal.disconnect;
-    } catch (_) {}
+    if (_supportsBluetoothPrinter) {
+      try {
+        await PrintBluetoothThermal.disconnect;
+      } catch (_) {}
+    }
     connectionState = PrinterConnectionState.disconnected;
     connectedMac = null;
     connectedName = null;
-    statusMessage = 'Printer diputus.';
+    statusMessage = _supportsBluetoothPrinter ? 'Printer diputus.' : _unsupportedMessage;
     if (clearSaved) {
       await settings.setPrinter(mac: null, name: null);
     }
@@ -169,6 +190,12 @@ class PrinterProvider extends ChangeNotifier {
   }
 
   Future<bool> _ensureConnected(SettingsProvider settings) async {
+    if (!_supportsBluetoothPrinter) {
+      connectionState = PrinterConnectionState.disconnected;
+      statusMessage = _unsupportedMessage;
+      notifyListeners();
+      return false;
+    }
     final isConnected = await PrintBluetoothThermal.connectionStatus;
     if (isConnected) {
       connectionState = PrinterConnectionState.connected;
@@ -262,6 +289,12 @@ class PrinterProvider extends ChangeNotifier {
   }
 
   Future<void> refreshConnectionStatus(SettingsProvider settings) async {
+    if (!_supportsBluetoothPrinter) {
+      connectionState = PrinterConnectionState.disconnected;
+      statusMessage = _unsupportedMessage;
+      notifyListeners();
+      return;
+    }
     try {
       final ok = await PrintBluetoothThermal.connectionStatus;
       connectionState = ok ? PrinterConnectionState.connected : PrinterConnectionState.disconnected;
